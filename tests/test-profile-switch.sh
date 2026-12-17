@@ -67,6 +67,7 @@ EOF
         esac
         ;;
     set-card-profile)
+        printf 'set-card-profile %s\n' "${3:?missing profile}" >> "${FAKE_EVENT_LOG:?}"
         printf '%s\n' "${3:?missing profile}" > "$state_file"
         ;;
 esac
@@ -77,7 +78,25 @@ cat > "$tmp/bin/bluetoothctl" <<'SH'
 exit 0
 SH
 
-chmod +x "$tmp/bin/pactl" "$tmp/bin/bluetoothctl"
+cat > "$tmp/bin/wpctl" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "settings" ] && [ "${2:-}" = "linking.pause-playback" ]; then
+    if [ "$#" -eq 2 ]; then
+        printf 'Value: %s\n' "$(cat "${FAKE_PAUSE_STATE:?}")"
+    else
+        printf '%s\n' "$3" > "${FAKE_PAUSE_STATE:?}"
+        printf 'pause-playback %s\n' "$3" >> "${FAKE_EVENT_LOG:?}"
+    fi
+fi
+exit 0
+SH
+
+chmod +x "$tmp/bin/pactl" "$tmp/bin/bluetoothctl" "$tmp/bin/wpctl"
+
+pause_state="$tmp/pause-playback"
+event_log="$tmp/events.log"
+echo "true" > "$pause_state"
+: > "$event_log"
 
 profiles=full
 run_switch() {
@@ -85,6 +104,8 @@ run_switch() {
     start=$(date +%s%N)
     PATH="$tmp/bin:$PATH" FAKE_PACTL_STATE="$state" \
         FAKE_PACTL_PROFILES="$profiles" \
+        FAKE_PAUSE_STATE="$pause_state" \
+        FAKE_EVENT_LOG="$event_log" \
         "$repo_root/xm.sh" "$target" >"$tmp/$target.out" 2>"$tmp/$target.err"
     end=$(date +%s%N)
     printf '%s\n' $(( (end - start) / 1000000 ))
@@ -93,6 +114,16 @@ run_switch() {
 call_ms=$(run_switch call)
 [ "$(cat "$state")" = "headset-head-unit" ] || {
     echo "FAIL: call did not activate HFP" >&2
+    exit 1
+}
+[ "$(cat "$pause_state")" = "true" ] || {
+    echo "FAIL: linking.pause-playback was not restored to true after call" >&2
+    exit 1
+}
+expected_events=$(printf 'pause-playback false\nset-card-profile headset-head-unit\npause-playback true')
+[ "$(cat "$event_log")" = "$expected_events" ] || {
+    echo "FAIL: unexpected pause-playback sequence:" >&2
+    cat "$event_log" >&2
     exit 1
 }
 

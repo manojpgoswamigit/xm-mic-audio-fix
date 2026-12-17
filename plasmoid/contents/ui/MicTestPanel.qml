@@ -231,18 +231,22 @@ Rectangle {
                     ? Math.max(1, (width - (barCount - 1) * gap) / barCount) : 0
 
                 Repeater {
-                    model: barsArea.levels
+                    id: barsRepeater
+                    objectName: "waveformRepeater"
+                    model: barsArea.barCount
 
                     Rectangle {
                         required property int index
-                        required property var modelData
+                        readonly property real levelValue: {
+                            var arr = barsArea.levels
+                            return (arr && index < arr.length) ? (Number(arr[index]) || 0) : 0
+                        }
 
                         x: index * (barsArea.barWidth + barsArea.gap)
                         width: barsArea.barWidth
                         radius: width / 2
                         height: Math.max(2, barsArea.height * Math.min(1.0,
-                                      (Number(modelData) || 0)
-                                      * (panel.hasResult || panel.testing ? 1.0 : 1.8)))
+                                      levelValue * (panel.hasResult || panel.testing ? 1.0 : 1.8)))
                         y: barsArea.height - height
                         color: {
                             if (panel.hasResult && !panel.hasError) {

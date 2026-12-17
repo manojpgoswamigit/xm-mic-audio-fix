@@ -43,6 +43,7 @@ case "${1:-}" in
     list)
         case "${2:-}" in
             cards)
+                echo "cards ${3:-full}" >> "$st/pactl-cards"
                 [ "$card" = yes ] || exit 0
                 if [ "${3:-}" = "short" ]; then
                     printf '1\tbluez_card.AA_BB_CC_DD_EE_FF\tbluez5\n'
@@ -192,8 +193,10 @@ expect_rc 1 mic-volume 50
 
 # ---- info --json in Music -------------------------------------------------
 : > "$FAKE_STATE/bluez-info"
+: > "$FAKE_STATE/pactl-cards"
 json=$(xm info --json)
 [ "$(wc -l < "$FAKE_STATE/bluez-info")" -eq 1 ] || fail "info repeats the BlueZ device query"
+[ "$(wc -l < "$FAKE_STATE/pactl-cards")" -eq 1 ] || fail "info repeats pactl list cards ($(wc -l < "$FAKE_STATE/pactl-cards") calls)"
 python3 - "$json" <<'PY' || fail "info --json (music): $json"
 import json, sys
 o = json.loads(sys.argv[1])

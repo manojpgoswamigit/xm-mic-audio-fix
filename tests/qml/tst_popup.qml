@@ -303,4 +303,22 @@ TestCase {
                    names[i] + " exceeds popup width")
         }
     }
+
+    function test_live_waveform_reuses_bar_delegates() {
+        popup.state = "hfp"
+        popup.testing = true
+        popup.liveLevels = [0.2, 0.4]
+        wait(50)
+        var repeater = findChild(popup, "waveformRepeater")
+        verify(repeater !== null)
+        compare(repeater.count, 50)
+        var firstBar = repeater.itemAt(0)
+        var lastBar = repeater.itemAt(49)
+        verify(firstBar !== null && lastBar !== null)
+        popup.liveLevels = [0.2, 0.4, 0.9]
+        wait(150)
+        compare(repeater.itemAt(0), firstBar, "Live waveform must reuse delegates instead of recreating them")
+        compare(repeater.itemAt(49), lastBar, "Live waveform must reuse delegates instead of recreating them")
+        verify(lastBar.height > firstBar.height, "Latest bar should reflect higher live level")
+    }
 }

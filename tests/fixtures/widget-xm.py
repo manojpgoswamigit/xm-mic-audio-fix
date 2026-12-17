@@ -39,6 +39,9 @@ elif cmd in ("call", "music", "connect", "disconnect", "reconnect", "fix"):
     }[cmd]
     state["connected"] = state["state"] != "none"
     state["mic"] = state["state"] == "hfp"
+elif cmd == "e2e-external-volume":
+    state["speaker_volume"] = int(args[0])
+    state["mic_volume"] = int(args[1])
 elif cmd != "defaults-reset":
     sys.exit("Unexpected command: " + cmd)
 

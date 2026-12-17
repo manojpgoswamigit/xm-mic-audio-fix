@@ -60,6 +60,40 @@
                 [function () { popup.volumeRequested("speaker", 99) }, function () {
                     return root.message === "Fixture volume failure" && !root.volumeInFlight() && !root.pending
                         && root.info.speaker_volume === 60
+                }],
+                [function () {
+                    // Single transient status failure must not flicker to error;
+                    // a second consecutive failure must.
+                    root.recordStatusFailure()
+                    if (root.headsetState === "error")
+                        root.e2eFail("single status failure flickered to error")
+                    root.recordStatusFailure()
+                    if (root.headsetState !== "error")
+                        root.e2eFail("two consecutive status failures did not enter error")
+                    root.refreshInfo()
+                }, function () {
+                    return root.headsetState === "hfp" && root.statusFailCount === 0 && !root.pending
+                }],
+                [function () {
+                    // Closing the popup mid-mic-test must cancel pending and leave controls ready.
+                    root.expanded = true
+                    popup.testRequested()
+                }, function () {
+                    if (!root.testing || !root.pending)
+                        return false
+                    root.expanded = false
+                    if (root.pending !== null || root.testing || !root.ableToRun) {
+                        root.e2eFail("closing popup mid-test left pending command or testing active")
+                        return false
+                    }
+                    return true
+                }],
+                [function () {
+                    // External OS volume changes must sync automatically while expanded.
+                    root.expanded = true
+                    liveMeter.connectedSources = [root.quotePath(root.xmBin) + " e2e-external-volume 42 88 #cleanup=ext"]
+                }, function () {
+                    return root.info.speaker_volume === 42 && root.info.mic_volume === 88 && !root.pending
                 }]
             ]
             if (root.e2eStep === steps.length) {

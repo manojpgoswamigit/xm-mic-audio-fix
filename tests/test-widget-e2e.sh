@@ -73,7 +73,7 @@ with tempfile.TemporaryDirectory(prefix="xm-widget-e2e-") as directory:
     assert writes == ["volume 20", "volume 60", "mic-volume 35", "volume mute", "volume 99", "volume unmute"], writes
     assert trace.count("defaults-reset") == 1, trace
     state = json.loads((root / "state.json").read_text())
-    assert state["speaker_volume"] == 60 and state["mic_volume"] == 35, state
+    assert state["speaker_volume"] == 42 and state["mic_volume"] == 88, state
     assert not list((root / "tmp").glob("xm-live-*"))
     print("PASS: Plasma applet, command wiring, coalescing, read-back, waveform, profiles, recovery and confirmation")
 PY

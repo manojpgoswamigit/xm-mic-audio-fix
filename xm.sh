@@ -73,6 +73,63 @@ pulseaudio_conflict() {
 
 PULSE_HINT="PulseAudio is answering instead of PipeWire. Run: sudo pacman -S pipewire-pulse (accept removing pulseaudio), then log out and back in."
 
+cards_list() {
+    have pactl || return 0
+    timeout 3 pactl list cards 2>/dev/null || true
+}
+
+card_from_dump() {
+    [ -n "$1" ] || return 0
+    awk '/^[ \t]*Name: bluez_card/{sub(/.*Name: /,""); print; exit}' <<< "$1"
+}
+
+profile_from_dump() {
+    [ -n "$1" ] && [ -n "$2" ] || return 0
+    awk -v c="$2" '
+        $0 ~ "Name: "c {f=1}
+        f && /Active Profile:/ {sub(/.*Active Profile: /,""); print; exit}
+    ' <<< "$1"
+}
+
+mac_from_dump() {
+    [ -n "$1" ] && [ -n "$2" ] || return 0
+    awk -v c="$2" '
+        $0 ~ "Name: "c {f=1}
+        f && /api.bluez5.address/ {sub(/.*= *"/,""); sub(/".*/,""); print; exit}
+    ' <<< "$1"
+}
+
+desc_from_dump() {
+    [ -n "$1" ] && [ -n "$2" ] || return 0
+    awk -v c="$2" '
+        $0 ~ "Name: "c {f=1}
+        f && /device.description/ {sub(/.*= "/,""); sub(/".*/,""); print; exit}
+    ' <<< "$1"
+}
+
+codec_from_dump() {
+    [ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || return 0
+    awk -v c="$2" -v p="$3" '
+        $0 ~ "Name: "c {f=1}
+        f && $0 ~ "^[ \t]*"p":" {
+            sub(/^[ \t]*/,"")
+            if (match($0, /codec [^),]*/)) {
+                print substr($0, RSTART + 6, RLENGTH - 6)
+            }
+            exit
+        }
+    ' <<< "$1"
+}
+
+profile_state() {
+    case "$1" in
+        headset-head-unit*) echo "hfp"   ;;
+        a2dp-sink*)         echo "a2dp"  ;;
+        off|"")             echo "off"   ;;
+        *)                  echo "error" ;;
+    esac
+}
+
 find_card() {
     have pactl || return 1
     local c
@@ -394,35 +451,30 @@ wait_for_card() {
 machine_status() {
     have pactl || { echo "error"; return 0; }
 
-    local card
-    card=$(find_card 2>/dev/null) || card=""
+    local cards card prof
+    cards=$(cards_list)
+    card=$(card_from_dump "$cards")
     if [ -z "$card" ]; then
-        # Card not in pactl. Check if headset is connected in bluetoothctl:
+        # Card not in pactl. Check if a Bluetooth audio device is connected
+        # without spawning pulseaudio_conflict or a second pactl list cards.
         local mac conn
-        mac=$(find_mac 2>/dev/null) || mac=""
-        if [ -n "$mac" ] && have bluetoothctl; then
-            conn=$(timeout 2 bluetoothctl info "$mac" 2>/dev/null | awk '/Connected:/{print $2}' || true)
-            if [ "$conn" = "yes" ]; then
-                echo "off"
-                return 0
+        if have bluetoothctl; then
+            mac=$(timeout 3 bluetoothctl devices Connected 2>/dev/null \
+                | bluetooth_audio_mac || true)
+            if [ -n "$mac" ]; then
+                conn=$(timeout 2 bluetoothctl info "$mac" 2>/dev/null | awk '/Connected:/{print $2; exit}' || true)
+                if [ "$conn" = "yes" ]; then
+                    echo "off"
+                    return 0
+                fi
             fi
         fi
         echo "none"
         return 0
     fi
 
-    local prof
-    prof=$(timeout 2 pactl list cards 2>/dev/null | awk -v c="$card" '
-        $0 ~ "Name: "c {f=1}
-        f && /Active Profile:/ {sub(/.*Active Profile: /,""); print; exit}
-    ' || true)
-
-    case "$prof" in
-        headset-head-unit*) echo "hfp"  ;;
-        a2dp-sink*)         echo "a2dp" ;;
-        off|"")             echo "off"  ;;
-        *)                  echo "error";;
-    esac
+    prof=$(profile_from_dump "$cards" "$card")
+    profile_state "$prof"
 }
 
 profile_label() {
@@ -435,29 +487,56 @@ profile_label() {
 }
 
 print_info_json() {
-    local state card prof mac name codec mic battery conn wp bluez
-    state=$(machine_status)
-    card=$(find_card 2>/dev/null) || card=""
-    prof=$(current_profile 2>/dev/null) || prof=""
-    mac=$(find_mac 1 2>/dev/null) || mac=""
+    local cards="" state card="" prof="" mac="" name="" codec="" mic="" battery="" conn="" wp bluez=""
+    if have pactl; then
+        cards=$(cards_list)
+        card=$(card_from_dump "$cards")
+    fi
+
+    if [ -n "$card" ]; then
+        prof=$(profile_from_dump "$cards" "$card")
+        state=$(profile_state "$prof")
+        mac=$(mac_from_dump "$cards" "$card")
+        codec=$(codec_from_dump "$cards" "$card" "$prof")
+    fi
+
+    if [ -z "$mac" ] && have bluetoothctl; then
+        mac=$(timeout 3 bluetoothctl devices Connected 2>/dev/null \
+            | bluetooth_audio_mac || true)
+        if [ -z "$mac" ]; then
+            mac=$(timeout 3 bluetoothctl devices 2>/dev/null \
+                | bluetooth_audio_mac || true)
+        fi
+    fi
+
     bluez=$(bluez_device_info "$mac")
-    name=$(device_name "$card" "$bluez")
-    codec=$(active_codec)
-    mic=$(mic_source)
     conn=$(awk '/Connected:/{print $2; exit}' <<< "$bluez")
+
+    if [ -z "$card" ]; then
+        if ! have pactl; then
+            state="error"
+        elif [ "$conn" = "yes" ]; then
+            state="off"
+        else
+            state="none"
+        fi
+    fi
+
+    name=$(awk -F': ' '/^[[:space:]]*Name:/{print $2; exit}' <<< "$bluez")
+    if [ -z "$name" ] && [ -n "$card" ]; then
+        name=$(desc_from_dump "$cards" "$card")
+    fi
     battery=$(battery_level "$mac" "$bluez")
     case "$battery" in
         ''|*[!0-9]*) battery="" ;;
     esac
     if [ -f "$WP_CONF" ]; then wp=true; else wp=false; fi
 
-    [ -n "$mac" ] || mac=""
-
-    local sink src spk_vol spk_mute mic_vol mic_mute
-    sink=""; src=""
+    local sink="" src="" spk_vol="" spk_mute="" mic_vol="" mic_mute=""
     if [ -n "$card" ]; then
         sink=$(headset_node sink "$card")
         src=$(headset_node source "$card")
+        mic="$src"
     fi
     spk_vol=$(node_volume sink "$sink")
     spk_mute=$(node_muted sink "$sink")
@@ -764,8 +843,10 @@ reconnect() {
 }
 
 profile_available() {
-    local card prof; card=$(find_card 2>/dev/null) || return 1; prof="$1"
-    timeout 2 pactl list cards 2>/dev/null | awk -v c="$card" -v p="$prof" '
+    local prof="$1" cards="${2:-}" card="${3:-}"
+    [ -n "$card" ] || card=$(find_card 2>/dev/null) || return 1
+    [ -n "$cards" ] || cards=$(cards_list)
+    awk -v c="$card" -v p="$prof" '
         $0 ~ "Name: "c {f=1}
         f && /^[ \t]*Profiles:/ {inp=1; next}
         f && /Active Profile:/ {inp=0}
@@ -774,29 +855,51 @@ profile_available() {
             found=1
         }
         END {exit !found}
-    '
+    ' <<< "$cards"
 }
 
 # Resolve a logical profile to a codec-specific variant the card actually
 # offers. This is what lets a headset with no mSBC (or no LDAC/AAC) still use
 # the same Call/Music commands: CVSD and SBC are the mandatory fallbacks.
 resolve_profile() {
-    local wanted="$1" alt
-    profile_available "$wanted" && { printf '%s\n' "$wanted"; return 0; }
+    local wanted="$1" card="${2:-}" cards alt
+    [ -n "$card" ] || card=$(find_card 2>/dev/null) || return 1
+    cards=$(cards_list)
+    profile_available "$wanted" "$cards" "$card" && { printf '%s\n' "$wanted"; return 0; }
     case "$wanted" in
         headset-head-unit)
             for alt in headset-head-unit-msbc headset-head-unit-cvsd; do
-                profile_available "$alt" && { printf '%s\n' "$alt"; return 0; }
+                profile_available "$alt" "$cards" "$card" && { printf '%s\n' "$alt"; return 0; }
             done
             ;;
         a2dp-sink)
             for alt in a2dp-sink-ldac a2dp-sink-aac a2dp-sink-aptx-hd \
                        a2dp-sink-aptx_hd a2dp-sink-aptx a2dp-sink-sbc_xq \
                        a2dp-sink-sbc-xq a2dp-sink-sbc; do
-                profile_available "$alt" && { printf '%s\n' "$alt"; return 0; }
+                profile_available "$alt" "$cards" "$card" && { printf '%s\n' "$alt"; return 0; }
             done
             ;;
     esac
+    return 1
+}
+
+_XM_RESTORE_PAUSE_PLAYBACK=0
+restore_pause_playback() {
+    if [ "${_XM_RESTORE_PAUSE_PLAYBACK:-0}" = "1" ]; then
+        _XM_RESTORE_PAUSE_PLAYBACK=0
+        timeout 2 wpctl settings linking.pause-playback true >/dev/null 2>&1 || true
+    fi
+}
+
+wait_for_sink() {
+    local card="$1" tries="${2:-20}" delay="${3:-0.05}" i=0
+    while [ "$i" -lt "$tries" ]; do
+        if [ -n "$(headset_node sink "$card")" ]; then
+            return 0
+        fi
+        sleep "$delay"
+        i=$((i+1))
+    done
     return 1
 }
 
@@ -809,7 +912,7 @@ set_profile() {
     # instead of failing the first switch after a Fix.
     local i=0
     while [ "$i" -lt 16 ]; do
-        prof=$(resolve_profile "$wanted" 2>/dev/null) || prof=""
+        prof=$(resolve_profile "$wanted" "$card" 2>/dev/null) || prof=""
         [ -n "$prof" ] && break
         sleep 0.5
         i=$((i+1))
@@ -821,8 +924,26 @@ set_profile() {
         return 1
     fi
 
+    # Switching A2DP <-> HFP replaces the headset's output sink node. When
+    # WirePlumber's linking.pause-playback is true, removing the old sink
+    # pauses playing media. Disable it only across the switch so real
+    # disconnects still pause playback.
+    local had_sink="" pause_was=""
+    if have wpctl; then
+        pause_was=$(timeout 2 wpctl settings linking.pause-playback 2>/dev/null \
+            | awk '/^Value:/{print $2; exit}' || true)
+        if [ "$pause_was" = "true" ]; then
+            had_sink=$(headset_node sink "$card")
+            if timeout 2 wpctl settings linking.pause-playback false >/dev/null 2>&1; then
+                _XM_RESTORE_PAUSE_PLAYBACK=1
+                trap restore_pause_playback EXIT
+            fi
+        fi
+    fi
+
     echo "Switching '$card' -> $prof ..."
     timeout 5 pactl set-card-profile "$card" "$prof" || {
+        restore_pause_playback
         echo "Failed to set profile '$prof'." >&2
         echo "Available profiles on this card:" >&2
         list_card_profiles >&2
@@ -848,6 +969,11 @@ set_profile() {
     case "$prof" in
         headset-head-unit*) wait_for_mic_source 20 0.05 || true ;;
     esac
+
+    if [ "$_XM_RESTORE_PAUSE_PLAYBACK" = "1" ]; then
+        [ -n "$had_sink" ] && wait_for_sink "$card" 20 0.05 || true
+        restore_pause_playback
+    fi
 
     echo "Active profile now: ${active:-unknown}"
 }

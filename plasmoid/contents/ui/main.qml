@@ -103,6 +103,7 @@ PlasmoidItem {
     // -------------------------------------------------------------------------
     // headsetState: loading | a2dp | hfp | off | none | error | busy
     property string headsetState: "loading"
+    property int    statusFailCount: 0
     property bool   busy:         false
     property bool   testing:      false
     property int    testCountdown: 5
@@ -387,6 +388,9 @@ PlasmoidItem {
         onNewData: function (sourceName, data) {
             // Ignore a poll that belonged to a previous test.
             if (sourceName !== root.liveMeterSource) {
+                if (sourceName.indexOf(" #cleanup=") >= 0) {
+                    liveMeter.connectedSources = []
+                }
                 return
             }
             root.liveMeterBusy = false
@@ -473,11 +477,17 @@ PlasmoidItem {
     function stopLiveMeter() {
         // Clearing the path stops the timer through its running binding; do
         // not call start()/stop() here or the binding would be destroyed.
-        liveMeter.connectedSources = []
+        var oldFile = root.liveLevelFile
         root.liveMeterBusy = false
         root.liveMeterRequestAt = 0
         root.liveMeterSource = ""
         root.liveLevelFile = ""
+        if (oldFile.length > 0) {
+            root.liveMeterSeq++
+            liveMeter.connectedSources = ["rm -f -- " + root.quotePath(oldFile) + " #cleanup=" + root.liveMeterSeq]
+        } else {
+            liveMeter.connectedSources = []
+        }
     }
 
     Timer {
@@ -504,15 +514,20 @@ PlasmoidItem {
         }
     }
 
+    function recordStatusFailure() {
+        statusFailCount++
+        if (statusFailCount >= 2 && !root.busy && !root.testing) {
+            headsetState = "error"
+        }
+    }
+
     Timer {
         id: statusTimeoutTimer
         interval: statusTimeoutMs
         onTriggered: {
             if (pending && pending.isBackground) {
                 cancelPending()
-                if (!root.busy && !root.testing) {
-                    headsetState = "error"
-                }
+                recordStatusFailure()
             }
         }
     }
@@ -546,10 +561,7 @@ PlasmoidItem {
     }
 
     function quotePath(p) {
-        if (p.indexOf(" ") < 0) {
-            return p
-        }
-        return "'" + p.replace(/'/g, "'\\''") + "'"
+        return "'" + String(p).replace(/'/g, "'\\''") + "'"
     }
 
     /**
@@ -600,13 +612,13 @@ PlasmoidItem {
         id: pollTimer
         interval: pollMs
         repeat: true
-        running: true
+        running: !root.expanded
         onTriggered: root.refreshStatus()
     }
 
     Timer {
         id: infoRefreshTimer
-        interval: 12000
+        interval: 1000
         repeat: true
         running: root.expanded
         onTriggered: root.refreshInfo()
@@ -620,9 +632,13 @@ PlasmoidItem {
         } else {
             // A verdict from a previous meeting is not useful next week.
             testResult = null
-            testing = false
-            testCountdownTimer.stop()
-            stopLiveMeter()
+            if (pending !== null && pending.quiet) {
+                cancelPending()
+            } else {
+                testing = false
+                testCountdownTimer.stop()
+                stopLiveMeter()
+            }
         }
     }
 
@@ -634,7 +650,8 @@ PlasmoidItem {
         run("status --machine", "status", true, function (out, code) {
             var token = trimEnd(out)
             if (code === 0 && (token === "a2dp" || token === "hfp" ||
-                               token === "off"  || token === "none" || token === "error")) {
+                               token === "off"  || token === "none")) {
+                statusFailCount = 0
                 headsetState = token
                 if (token !== "hfp") {
                     testResult = null
@@ -644,7 +661,7 @@ PlasmoidItem {
                     root.message = ""
                 }
             } else {
-                headsetState = "error"
+                recordStatusFailure()
             }
         })
     }
@@ -674,8 +691,11 @@ PlasmoidItem {
                 }
                 root.info = o
                 if (o.state === "a2dp" || o.state === "hfp" || o.state === "off"
-                        || o.state === "none" || o.state === "error") {
+                        || o.state === "none") {
+                    root.statusFailCount = 0
                     root.headsetState = o.state
+                } else if (o.state === "error") {
+                    root.headsetState = "error"
                 }
             }
         } catch (e) {
@@ -726,6 +746,11 @@ PlasmoidItem {
                 var err = root.trimEnd(data["stderr"] === undefined ? "" : String(data["stderr"]))
                 root.setMessage(err.length > 0 ? err.split("\n").pop()
                                                : "Could not change the volume.")
+                if (root.volumeQueueOrder.length === 0) {
+                    root.volumeHoldUntil = 0
+                    volumeSettleTimer.stop()
+                    root.refreshInfo()
+                }
             }
             root.flushVolume()
         }
@@ -965,6 +990,9 @@ PlasmoidItem {
         testResult = null
         setMessage(action === "connect" ? "Connecting the headset…" : "Disconnecting the headset…")
         if (!run(action, action, false, function (out, code, exitStatus, err) {
+            if (code === 0 && action === "disconnect") {
+                headsetState = "none"
+            }
             setMessage(code === 0
                 ? (action === "connect" ? "Headset connected." : "Headset disconnected.")
                 : (String(err).trim() || String(out).trim() || "Could not " + action + " the headset. Check Bluetooth and headset power."))
