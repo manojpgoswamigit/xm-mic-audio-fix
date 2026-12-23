@@ -114,6 +114,7 @@ PlasmoidItem {
     property string liveLevelFile: ""
     property bool   liveMeterBusy: false
     property int    liveMeterSeq:  0
+    property int    liveFileSeq:   0
     property string liveMeterSource: ""
     property real   liveMeterRequestAt: 0
     property int    liveLevelCount: 0
@@ -142,6 +143,20 @@ PlasmoidItem {
     // one command at a time
     property var pending: null
     property int cmdSeq:  0
+
+    // Plasma's DataSource keeps every source name it has ever seen and rebuilds
+    // the whole list for each new one, so an endless counter slowly pins
+    // plasmashell. Commands therefore rotate through a few reusable names.
+    // More than one slot, so a repeated command never reconnects to a source
+    // Plasma is still tearing down. The tag keeps two copies of the applet
+    // apart, because all applets share one executable engine.
+    readonly property int commandSlots: 4
+    readonly property string instanceTag:
+        Date.now().toString(36) + Math.floor(Math.random() * 1000000).toString(36)
+
+    function slotTag(seq) {
+        return instanceTag + "-" + (seq % commandSlots)
+    }
 
     // Reconnect can spend ~55 s on three full link attempts (plus Fix's profile
     // and mic-source waits), so the hard timeout must be generous.
@@ -444,7 +459,7 @@ PlasmoidItem {
             root.liveMeterRequestAt = now
             root.liveMeterSeq++
             root.liveMeterSource = "cat -- " + root.quotePath(root.liveLevelFile)
-                + " #live=" + root.liveMeterSeq
+                + " #live=" + root.slotTag(root.liveMeterSeq)
             liveMeter.connectedSources = [root.liveMeterSource]
         }
     }
@@ -470,8 +485,10 @@ PlasmoidItem {
         root.liveMeterRequestAt = 0
         root.liveMeterSeq++
         root.liveMeterSource = ""
+        // The path is part of the command, so it has to rotate as well.
+        root.liveFileSeq++
         root.liveLevelFile = root.tempDir + "/xm-live-"
-            + Date.now() + "-" + Math.floor(Math.random() * 1000000) + ".txt"
+            + root.slotTag(root.liveFileSeq) + ".txt"
     }
 
     function stopLiveMeter() {
@@ -484,7 +501,7 @@ PlasmoidItem {
         root.liveLevelFile = ""
         if (oldFile.length > 0) {
             root.liveMeterSeq++
-            liveMeter.connectedSources = ["rm -f -- " + root.quotePath(oldFile) + " #cleanup=" + root.liveMeterSeq]
+            liveMeter.connectedSources = ["rm -f -- " + root.quotePath(oldFile) + " #cleanup=" + root.slotTag(root.liveMeterSeq)]
         } else {
             liveMeter.connectedSources = []
         }
@@ -581,7 +598,7 @@ PlasmoidItem {
             }
         }
         cmdSeq++
-        var src = quotePath(xmBin) + " " + argv + " #seq=" + cmdSeq
+        var src = quotePath(xmBin) + " " + argv + " #seq=" + slotTag(cmdSeq)
         pending = { src: src, onDone: onDone, label: label,
                     isBackground: !!isBackground, quiet: !!opts.quiet }
 
@@ -813,7 +830,7 @@ PlasmoidItem {
         volumeQueue = q
 
         volumeSeq++
-        volumeSource = quotePath(xmBin) + " " + argv + " #vol=" + volumeSeq
+        volumeSource = quotePath(xmBin) + " " + argv + " #vol=" + slotTag(volumeSeq)
         volumeGapTimer.restart()
         volumeTimeoutTimer.restart()
         volumeRunner.connectedSources = [volumeSource]

@@ -2,6 +2,7 @@
     property int e2eStep: 0
     property bool e2eActionStarted: false
     property bool e2eSawWaveform: false
+    property int e2ePolls: 0
 
     function e2eFail(reason) {
         console.error("XM_E2E_FAIL step " + e2eStep + ": " + reason)
@@ -94,6 +95,27 @@
                     liveMeter.connectedSources = [root.quotePath(root.xmBin) + " e2e-external-volume 42 88 #cleanup=ext"]
                 }, function () {
                     return root.info.speaker_volume === 42 && root.info.mic_volume === 88 && !root.pending
+                }],
+                [function () {
+                    // Plasma never forgets a source name, so polling must reuse them.
+                    root.expanded = false
+                    root.e2ePolls = 0
+                }, function () {
+                    if (root.pending)
+                        return false
+                    if (root.e2ePolls < 40) {
+                        root.e2ePolls++
+                        root.refreshInfo()
+                        return false
+                    }
+                    var names = Object.keys(runner.data).filter(function (name) {
+                        return name.indexOf(" info --json ") >= 0
+                    })
+                    if (names.length < 1 || names.length > root.commandSlots) {
+                        root.e2eFail("40 polls left " + names.length + " info source names")
+                        return false
+                    }
+                    return true
                 }]
             ]
             if (root.e2eStep === steps.length) {
