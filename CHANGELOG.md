@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.2.1
+
+### Plasma widget
+
+- Fixed a slowdown that made `plasmashell` use a full CPU core after hours of uptime. Commands now reuse a few names instead of creating a new one for every poll.
+- While open, the popup picks up volume and state changes made elsewhere within about a second.
+- One failed status check no longer flips the icon to an error; it takes two in a row.
+- Closing the popup during a mic test cancels the test, and its temporary level file is removed.
+- A failed volume change returns the slider to the headset's real level.
+
+### CLI (`xm`)
+
+- Switching between Call and Music no longer pauses media that is playing.
+- `xm status --machine` and `xm info --json` make fewer PipeWire queries.
+
+### Development
+
+- The end-to-end widget test now fails if polling keeps adding command names.
+
+After updating, run `./install.sh` and `./install-widget.sh`, then restart `plasmashell` to load the new widget.
+
 ## 2.2.0
 
 ### Plasma widget
